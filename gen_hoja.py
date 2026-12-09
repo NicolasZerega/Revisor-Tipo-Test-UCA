@@ -1,7 +1,7 @@
 """Genera una hoja de respuestas OMR (LaTeX/TikZ) y su layout en JSON.
 
 Uso:
-    py gen_hoja.py --config hoja_AD1.json --pdf
+    py gen_hoja.py --config hoja.json --pdf
     py gen_hoja.py -n 40 -k 3 --asignatura "Estadística" --titulo "Examen parcial" --pdf
     py gen_hoja.py --help
 

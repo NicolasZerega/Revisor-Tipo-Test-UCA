@@ -1,7 +1,7 @@
 """Lee y corrige hojas de respuestas OMR escaneadas (generadas con gen_hoja.py).
 
 Uso:
-    py lector.py -l "[AD1] Hoja_respuestas_Ensayo_layout.json" -s soluciones.json escaneo.pdf
+    py lector.py -l hoja_examen_layout.json -s soluciones.json escaneo.pdf
     py lector.py -l layout.json escaneo1.pdf escaneo2.pdf -o notas.csv --revision revision
     py lector.py --help
 
@@ -20,7 +20,7 @@ modelo, respuestas y, si se da --soluciones, aciertos, errores, blancos y nota.
 La columna "revisar" indica las hojas que conviene mirar a mano.
 Respuestas en el CSV: letra marcada, vacío = en blanco, '*' = varias marcas.
 
-Soluciones (JSON; ver soluciones_ejemplo.json):
+Soluciones (JSON; ver el README):
     {"modelos": {"A": "abcda bcdab ...", "B": "..."},  # una letra por pregunta;
                                                        # '-' = anulada; espacios ignorados
      "acierto": 1, "error": "auto",                    # auto = -1/(opciones-1)
