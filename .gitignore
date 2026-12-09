@@ -1,0 +1,7 @@
+# Lista blanca: se ignora todo y solo se suben los scripts y la documentación.
+# Así no se cuelan escaneos, soluciones, layouts, PDF ni resultados (datos sensibles).
+*
+!.gitignore
+!*.py
+!README.md
+!requirements.txt
