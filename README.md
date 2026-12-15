@@ -2,11 +2,13 @@
 
 Herramientas para generar hojas de respuestas tipo test (OMR), leerlas desde el escáner y corregirlas.
 
+Todo se puede hacer desde la interfaz gráfica (`revisor_gui.py`). Los otros dos scripts hacen lo mismo por línea de órdenes.
+
 | Script | Qué hace |
 |---|---|
+| `revisor_gui.py` | Interfaz gráfica: genera la hoja, edita las soluciones de cada modelo y lee/corrige los escaneos mostrando cada hoja según se lee. |
 | `gen_hoja.py` | Genera la hoja de respuestas en LaTeX/TikZ (`.tex`, y `.pdf` si se pide) y su *layout* (`_layout.json`) con la posición de cada burbuja. |
 | `lector.py` | Lee los escaneos (PDF o imágenes), detecta DNI, modelo y respuestas, y opcionalmente corrige y calcula la nota. Escribe un CSV. |
-| `revisor_gui.py` | Interfaz gráfica: genera la hoja, edita las soluciones de cada modelo y lee/corrige los escaneos mostrando cada hoja según se lee. |
 
 ## Requisitos
 
@@ -20,19 +22,63 @@ Instalación de los paquetes:
 py -m pip install -r requirements.txt
 ```
 
-## Uso
+## Uso con la interfaz gráfica (recomendado)
+
+```bash
+py revisor_gui.py
+```
 
 ### 1. Generar la hoja de respuestas
 
-**Desde la interfaz gráfica** (`py revisor_gui.py`): pulsa **Nueva…**, junto al desplegable de la hoja. El formulario parte de los datos de la hoja elegida, así que basta con cambiar el título, la fecha o el número de preguntas. Debajo de los números se ve cuántas hojas ocupará el examen. Elige dónde guardarla con **Guardar como** y pulsa **Generar**. Se crean el `.tex`, el `_layout.json` y, si está marcado y hay `pdflatex`, el `.pdf` (se ofrece abrirlo). Si marcas la casilla, también se guarda `<nombre>.json` con la configuración. La nueva hoja queda elegida en el desplegable. **Copiar datos de otra hoja…** carga los datos de cualquier `_layout.json` o `.json` de configuración.
+Pulsa **Nueva…**, junto al desplegable **Hoja (layout)**. El formulario parte de los datos de la hoja elegida, así que basta con cambiar el título, la fecha o el número de preguntas:
 
-**Por línea de órdenes**, con un fichero de configuración:
+- **Preguntas**: mínimo 1. Si no caben en una hoja, se añaden más. Debajo de los números se ve cuántas hojas ocupará el examen.
+- **Opciones por pregunta**: de 2 a 10 (letras a, b, c…).
+- **Modelos de examen**: de 0 a 6 (0 o 1 = sin casilla de modelo).
+- **Fecha**: opcional; si está vacía, no aparece.
+
+Elige dónde guardarla con **Guardar como** y pulsa **Generar**. Se crean el `.tex`, el `_layout.json` y, si está marcado y hay `pdflatex`, el `.pdf` para imprimir (se ofrece abrirlo). Si marcas la casilla, también se guarda `<nombre>.json` con la configuración. La nueva hoja queda elegida en el desplegable. **Copiar datos de otra hoja…** carga los datos de cualquier `_layout.json` o `.json` de configuración.
+
+**Guarda el `_layout.json`**: el lector lo necesita para leer esas hojas.
+
+### 2. Preparar las soluciones (opcional)
+
+Sin soluciones, el lector solo lee las respuestas. Para corregir, elige la hoja y pulsa **Editar…**, junto al desplegable **Soluciones**. Se abren las soluciones elegidas, o unas nuevas si está en "(ninguna: solo leer)".
+
+- Hay una pestaña por modelo. En cada pregunta se pulsa la respuesta correcta (**–** = anulada), o se escribe la clave de corrido en el campo de arriba (`abcda bcdab…`). Los dos se mantienen sincronizados y un contador avisa si faltan o sobran respuestas.
+- Si solo hay un modelo, su clave se usa para todas las hojas.
+- Abajo está la puntuación: **Acierto**, **Error** (penalización por fallo; `auto` = −1/(opciones−1)), **Nota máxima** y si la nota puede bajar de 0. Nota = (aciertos·acierto + errores·error) / (preguntas no anuladas·acierto) · nota máxima.
+- Las preguntas con varias marcas cuentan como en blanco y se señalan para revisar.
+- **Guardar** (o Ctrl+S) escribe el JSON. Se puede guardar una clave incompleta para terminarla después, pero no se podrá corregir con ella hasta completarla.
+
+### 3. Leer y corregir los escaneos
+
+Elige la hoja, las soluciones y, opcionalmente, la lista de alumnos (ver [Lista de alumnos](#lista-de-alumnos-opcional)). Pulsa **Abrir PDF…** y elige el PDF del escáner: verás cada página según se lee (verde = marcada, naranja = dudosa, gris = vacía). Las filas en naranja o rojo tienen avisos que conviene revisar.
+
+Si cambias o corriges las soluciones después de leer (con **Editar…** o con el desplegable), las notas se recalculan al momento, sin volver a leer el PDF.
+
+Si un alumno no marcó el modelo (o lo marcó mal) y sabes cuál es, selecciona su hoja y elige el modelo en el desplegable **Modelo de este examen** (arriba a la derecha): la nota se recalcula al momento. En la tabla sale con ✎ y en el CSV queda anotado "(modelo X puesto a mano)".
+
+Igual con el DNI. Si el lector sugiere un alumno ("¿es García López, Ana?"), aparece el botón **Sí, es García López, Ana** debajo de la hoja. Al pulsarlo se ponen su DNI y su nombre. Con **Cambiar alumno / DNI…** puedes buscar a cualquier alumno de la lista por apellido, nombre o DNI, o escribir el DNI correcto. En el CSV queda anotado "(DNI puesto a mano; se leyó …)". Estos cambios no se guardan entre sesiones: si vuelves a leer el PDF, hay que repetirlos.
+
+### 4. Guardar los resultados
+
+- **Guardar CSV…**: las notas y respuestas de cada alumno (ver [Formato del CSV](#formato-del-csv)).
+- **PDF corregido…**: las hojas escaneadas con la corrección en rojo (requiere soluciones).
+
+Si haces cambios a mano o en las soluciones, vuelve a guardarlos.
+
+## Uso por línea de órdenes
+
+### Generar la hoja
+
+Con un fichero de configuración:
 
 ```bash
 py gen_hoja.py --config hoja.json --pdf
 ```
 
-`hoja.json` puede tener cualquiera de estas claves (las que falten toman el valor por defecto):
+`hoja.json` puede tener cualquiera de estas claves (las que falten toman el valor por defecto; las mismas que el formulario de la interfaz):
 
 ```json
 {
@@ -50,28 +96,18 @@ py gen_hoja.py --config hoja.json --pdf
 }
 ```
 
-- `preguntas`: número de preguntas (mínimo 1). Si no caben en una hoja, se añaden más.
-- `opciones`: alternativas por pregunta, de 2 a 10.
-- `modelos`: modelos de examen, de 0 a 6 (0 o 1 = sin bloque de modelo).
-- `fecha`: opcional; si está vacía, no aparece.
-- `salida`: nombre base de los ficheros generados.
-
-También se puede hacer todo desde la línea de órdenes, que tiene prioridad sobre el fichero:
+`salida` es el nombre base de los ficheros generados. También se pueden dar los parámetros en la línea de órdenes, que tiene prioridad sobre el fichero:
 
 ```bash
 py gen_hoja.py -n 40 -k 3 --asignatura "Estadística" --titulo "Examen parcial" --pdf
 py gen_hoja.py --help
 ```
 
-Se generan `<salida>.tex`, `<salida>_layout.json` y, con `--pdf`, `<salida>.pdf`. **Guarda el `_layout.json`**: el lector lo necesita para leer esas hojas.
+Se generan `<salida>.tex`, `<salida>_layout.json` y, con `--pdf`, `<salida>.pdf`.
 
-### 2. Preparar las soluciones (opcional)
+### Escribir las soluciones a mano
 
-Sin soluciones, el lector solo lee las respuestas.
-
-**Desde la interfaz gráfica**: elige la hoja y pulsa **Editar…**, junto al desplegable de las soluciones. Se abren las soluciones elegidas, o unas nuevas si está en "(ninguna)". Hay una pestaña por modelo. En cada pregunta se pulsa la respuesta correcta (**–** = anulada), o se escribe la clave de corrido en el campo de arriba (`abcda bcdab…`). Los dos se mantienen sincronizados y un contador avisa si faltan o sobran respuestas. Abajo están la puntuación por acierto y por error y la nota máxima. **Guardar** (o Ctrl+S) escribe el JSON. Si ya has leído un PDF, las notas se recalculan al momento, y lo mismo pasa al cambiar el desplegable de soluciones. Se puede guardar una clave incompleta para terminarla después, pero no se podrá corregir con ella hasta completarla.
-
-**A mano**, crea un JSON así:
+El editor de la interfaz escribe este JSON; también se puede crear con cualquier editor de texto:
 
 ```json
 {
@@ -87,24 +123,10 @@ Sin soluciones, el lector solo lee las respuestas.
 ```
 
 - Una letra por pregunta. `-` = pregunta anulada. Los espacios se ignoran.
-- Si solo hay un modelo, se usa para todas las hojas.
 - `error`: penalización por fallo; `"auto"` = −1/(opciones−1).
-- Nota = (aciertos·acierto + errores·error) / (preguntas no anuladas·acierto) · nota_maxima.
-- Las preguntas con varias marcas cuentan como en blanco y se señalan para revisar.
+- `nota_minima_cero`: si es `true`, la nota no baja de 0.
 
-### 3a. Leer y corregir con la interfaz gráfica
-
-```bash
-py revisor_gui.py
-```
-
-Elige el *layout*, las soluciones y, opcionalmente, la lista de alumnos (ver más abajo); abre el PDF del escáner y verás cada página según se lee: verde = marcada, naranja = dudosa, gris = vacía. Al terminar, **Guardar CSV…**.
-
-Si un alumno no marcó el modelo (o lo marcó mal) y sabes cuál es, selecciona su hoja y elige el modelo en el desplegable **Modelo de este examen** (arriba a la derecha): la nota se recalcula al momento. En la tabla sale con ✎ y en el CSV queda anotado "(modelo X puesto a mano)". Después vuelve a guardar el CSV y el PDF corregido.
-
-Igual con el DNI. Si el lector sugiere un alumno ("¿es García López, Ana?"), aparece el botón **Sí, es García López, Ana** debajo de la hoja. Al pulsarlo se ponen su DNI y su nombre. Con **Cambiar alumno / DNI…** puedes buscar a cualquier alumno de la lista por apellido, nombre o DNI, o escribir el DNI correcto. En el CSV queda anotado "(DNI puesto a mano; se leyó …)". Estos cambios no se guardan entre sesiones: si vuelves a leer el PDF, hay que repetirlos.
-
-### 3b. Leer y corregir por línea de órdenes
+### Leer y corregir
 
 ```bash
 py lector.py -l hoja_examen_layout.json -s soluciones.json escaneo.pdf
@@ -125,9 +147,15 @@ py lector.py --help
 | `-a, --alumnos LISTA` | Lista de clase (CSV o `.xlsx`) para poner apellidos y nombre. |
 | `--dpi N` | Resolución al leer los PDF (por defecto 200). |
 
-Si el examen ocupa varias hojas, deben ir en orden: la hoja 1 de cada estudiante seguida de sus hojas 2, 3…
+## Detalles comunes
 
-**Formato del CSV**: separador `;` y coma decimal (para Excel en español). Contiene DNI, modelo, respuestas y, si hay soluciones, aciertos, errores, blancos y nota. En las respuestas, vacío = en blanco y `*` = varias marcas. La columna `revisar` señala las hojas que conviene mirar a mano.
+### Exámenes de varias hojas
+
+Si el examen ocupa varias hojas, deben ir en orden en el escaneo: la hoja 1 de cada estudiante seguida de sus hojas 2, 3…
+
+### Formato del CSV
+
+Separador `;` y coma decimal (para Excel en español). Contiene DNI, modelo, respuestas y, si hay soluciones, aciertos, errores, blancos y nota. En las respuestas, vacío = en blanco y `*` = varias marcas. La columna `revisar` señala las hojas que conviene mirar a mano.
 
 ### Lista de alumnos (opcional)
 
