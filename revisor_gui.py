@@ -2,7 +2,8 @@
 
 Uso:  py revisor_gui.py
 
-Elige la hoja (layout) y las soluciones, abre el PDF del escáner y verás cada
+Elige la hoja (layout), las soluciones y, si quieres nombres, la lista de alumnos
+(CSV o .xlsx con DNI, apellidos y nombre); abre el PDF del escáner y verás cada
 página según la va leyendo el lector: verde = marcada, naranja = dudosa,
 gris = vacía. Al terminar, "Guardar CSV…" escribe el mismo CSV que lector.py.
 """
@@ -23,6 +24,7 @@ import lector as L
 
 CARPETA = os.path.dirname(os.path.abspath(__file__))
 SIN_SOL = "(ninguna: solo leer)"
+SIN_LISTA = "(ninguna)"
 ZOOMS = ["Ajustar", "Ancho", "50 %", "75 %", "100 %"]
 
 
@@ -77,7 +79,7 @@ class App(tk.Tk):
         barra.pack(fill="x")
         ttk.Label(barra, text="Hoja (layout):").pack(side="left")
         layouts = sorted(os.path.basename(p) for p in glob.glob(os.path.join(CARPETA, "*_layout.json")))
-        self.layout = ttk.Combobox(barra, values=layouts, width=34)
+        self.layout = ttk.Combobox(barra, values=layouts, width=30)
         if layouts:
             self.layout.set(layouts[0])
         self.layout.pack(side="left", padx=(4, 0))
@@ -86,11 +88,19 @@ class App(tk.Tk):
 
         ttk.Label(barra, text="Soluciones:").pack(side="left")
         sols = [SIN_SOL] + self._ficheros_soluciones()
-        self.sol = ttk.Combobox(barra, values=sols, width=34)
+        self.sol = ttk.Combobox(barra, values=sols, width=30)
         self.sol.set(sols[1] if len(sols) > 1 else SIN_SOL)
         self.sol.pack(side="left", padx=(4, 0))
         ttk.Button(barra, text="…", width=3, command=lambda: self._elegir(
             self.sol, [("JSON", "*.json")])).pack(side="left", padx=(2, 12))
+
+        ttk.Label(barra, text="Alumnos:").pack(side="left")
+        listas = [SIN_LISTA] + self._ficheros_alumnos()
+        self.alumnos = ttk.Combobox(barra, values=listas, width=26)
+        self.alumnos.set(listas[1] if len(listas) > 1 else SIN_LISTA)
+        self.alumnos.pack(side="left", padx=(4, 0))
+        ttk.Button(barra, text="…", width=3, command=lambda: self._elegir(
+            self.alumnos, [("Lista de clase", "*.csv *.xlsx"), ("Todos", "*.*")])).pack(side="left", padx=(2, 12))
 
         self.b_abrir = ttk.Button(barra, text="Abrir PDF…", command=self.abrir)
         self.b_abrir.pack(side="left")
@@ -113,12 +123,12 @@ class App(tk.Tk):
 
         # Lista de páginas
         izq = ttk.Frame(panel)
-        cols = ("pag", "hoja", "dni", "mod", "nota", "avisos")
+        cols = ("pag", "hoja", "dni", "alumno", "mod", "nota", "avisos")
         self.tabla = ttk.Treeview(izq, columns=cols, show="headings", selectmode="browse")
-        for c, t, w in zip(cols, ("Página", "Hoja", "DNI", "Mod.", "Nota", "Avisos"),
-                           (150, 40, 80, 40, 50, 200)):
+        for c, t, w in zip(cols, ("Página", "Hoja", "DNI", "Alumno", "Mod.", "Nota", "Avisos"),
+                           (130, 40, 80, 170, 40, 50, 200)):
             self.tabla.heading(c, text=t)
-            self.tabla.column(c, width=w, anchor="w" if c in ("pag", "avisos") else "center")
+            self.tabla.column(c, width=w, anchor="w" if c in ("pag", "alumno", "avisos") else "center")
         self.tabla.tag_configure("error", background="#f6c9cc")
         self.tabla.tag_configure("aviso", background="#ffe8b3")
         sb = ttk.Scrollbar(izq, command=self.tabla.yview)
@@ -142,6 +152,10 @@ class App(tk.Tk):
         self.zoom.pack(side="left", padx=4)
         ttk.Label(vbar, text="  Verde = marcada · Naranja = dudosa · Gris = vacía",
                   foreground="#555").pack(side="left")
+        self.modelo = ttk.Combobox(vbar, width=4, state="disabled")
+        self.modelo.bind("<<ComboboxSelected>>", lambda e: self._cambiar_modelo())
+        self.modelo.pack(side="right")
+        ttk.Label(vbar, text="Modelo de este examen (cambiar a mano):").pack(side="right", padx=4)
 
         lienzo = ttk.Frame(dch)
         lienzo.pack(fill="both", expand=True)
@@ -154,6 +168,13 @@ class App(tk.Tk):
         self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda e: self._pintar() if self.zoom.get() in ZOOMS[:2] else None)
         self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-e.delta // 120, "units"))
+
+        acc = ttk.Frame(dch)
+        acc.pack(fill="x", pady=(4, 0))
+        self.b_sugerencia = ttk.Button(acc, text="Sí, es…", command=self._aceptar_sugerencia)
+        self.b_cambiar_dni = ttk.Button(acc, text="Cambiar alumno / DNI…", command=self._elegir_alumno,
+                                        state="disabled")
+        self.b_cambiar_dni.pack(side="left")
 
         self.detalle = tk.Text(dch, height=9, wrap="word", font=("Consolas", 10))
         self.detalle.tag_configure("bien", foreground="#107010")
@@ -178,6 +199,17 @@ class App(tk.Tk):
                 pass
         return res
 
+    def _ficheros_alumnos(self):
+        """CSV/xlsx de la carpeta que parecen listas de clase (los CSV de notas se descartan)."""
+        res = []
+        for p in sorted(glob.glob(os.path.join(CARPETA, "*.csv")) + glob.glob(os.path.join(CARPETA, "*.xlsx"))):
+            try:
+                L.cargar_alumnos(p)
+                res.append(os.path.basename(p))
+            except (OSError, ValueError):
+                pass
+        return res
+
     def _elegir(self, combo, tipos):
         p = filedialog.askopenfilename(initialdir=CARPETA, filetypes=tipos)
         if p:
@@ -193,8 +225,10 @@ class App(tk.Tk):
                 self.lay = json.load(f)
             s = self.sol.get()
             self.sol_cargada = None if s in ("", SIN_SOL) else L.cargar_soluciones(self._ruta(s), self.lay)
+            a = self.alumnos.get()
+            self.lista = None if a in ("", SIN_LISTA) else L.cargar_alumnos(self._ruta(a))
         except (OSError, ValueError, KeyError) as ex:
-            messagebox.showerror("No se puede empezar", f"Revisa la hoja y las soluciones:\n\n{ex}")
+            messagebox.showerror("No se puede empezar", f"Revisa la hoja, las soluciones y la lista de alumnos:\n\n{ex}")
             return
         rutas = filedialog.askopenfilenames(
             initialdir=CARPETA, title="Escaneos a corregir",
@@ -205,8 +239,9 @@ class App(tk.Tk):
         self.tabla.delete(*self.tabla.get_children())
         self.filas.clear()
         self.iids_alumno.clear()
-        self.grupos = L.Agrupador()
+        self.grupos = L.Agrupador(self.lista)
         self.img_actual = None
+        self._controles_alumno(None)
         self.canvas.delete("all")
         self.detalle.delete("1.0", "end")
         self.parar.clear()
@@ -257,10 +292,12 @@ class App(tk.Tk):
         c, avisos = L.resultado(al, self.lay, self.sol_cargada)
         nota = f"{c['nota']:.2f}".replace(".", ",") if c else ""
         if f["error"]:
-            vals = (f["etiqueta"], "?", "", "", "", f"ilegible: {f['error']}")
+            vals = (f["etiqueta"], "?", "", "", "", "", f"ilegible: {f['error']}")
             tag = "error"
         else:
-            vals = (f["etiqueta"], f["hoja"], al["dni"], al["modelo"], nota,
+            mod = al["modelo"] + (" ✎" if al.get("modelo_manual") else "")
+            dni = al["dni"] + (" ✎" if al.get("dni_manual") else "")
+            vals = (f["etiqueta"], f["hoja"], dni, L.nombre_completo(al), mod, nota,
                     "; ".join(avisos))
             tag = "aviso" if avisos else ""
         self.tabla.item(iid, values=vals, tags=(tag,))
@@ -278,8 +315,11 @@ class App(tk.Tk):
                 self.b_pdf.configure(state="normal")
         con = sum(1 for al in als if L.resultado(al, self.lay, self.sol_cargada)[1])
         parado = " (detenido)" if self.parar.is_set() else ""
+        faltan = len(L.sin_examen(als, self.lista)) if self.lista else 0
         self.estado.set(f"Terminado{parado}: {len(self.filas)} páginas, {len(als)} examen(es), "
-                        f"{con} con avisos (en naranja/rojo). Guarda el CSV cuando quieras.")
+                        f"{con} con avisos (en naranja/rojo)"
+                        + (f", {faltan} de la lista sin examen (al final del CSV)" if faltan else "")
+                        + ". Guarda el CSV cuando quieras.")
 
     def guardar(self):
         base = os.path.splitext(os.path.basename(self.rutas[0]))[0]
@@ -289,7 +329,7 @@ class App(tk.Tk):
         if not p:
             return
         try:
-            L.escribir_csv(p, self.grupos.alumnos, self.lay, self.sol_cargada)
+            L.escribir_csv(p, self.grupos.alumnos, self.lay, self.sol_cargada, self.lista)
         except OSError as ex:
             messagebox.showerror("No se pudo guardar", f"{ex}\n\n¿Está abierto en Excel?")
             return
@@ -320,10 +360,74 @@ class App(tk.Tk):
         if not sel:
             return
         f = self.filas[sel[0]]
+        al = f["alumno"]
+        self._controles_alumno(al)
         bgr = cv2.imdecode(np.frombuffer(f["jpg"], np.uint8), cv2.IMREAD_COLOR)
         self.img_actual = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         self._pintar()
         self._detalle(f)
+
+    # --- Cambios a mano (modelo, DNI) -------------------------------------------------
+    def _seleccionada(self):
+        sel = self.tabla.selection()
+        return self.filas[sel[0]] if sel else None
+
+    def _controles_alumno(self, al):
+        """Activa el modelo y los botones de DNI solo en exámenes con su hoja 1."""
+        ok = al is not None and 1 in al["hojas"]
+        if ok:
+            self.modelo.configure(state="readonly", values=L.modelos_posibles(self.lay, self.sol_cargada))
+            self.modelo.set(al["modelo"])
+        else:
+            self.modelo.set("")
+            self.modelo.configure(state="disabled")
+        self.b_cambiar_dni.configure(state="normal" if ok else "disabled")
+        sug = al.get("sugerencia") if ok and self.lista else None
+        if sug:
+            self.b_sugerencia.configure(text=f"Sí, es {L.nombre_completo(self.lista[sug])} ({sug})")
+            self.b_sugerencia.pack(side="left", padx=(0, 6), before=self.b_cambiar_dni)
+        else:
+            self.b_sugerencia.pack_forget()
+
+    def _tras_cambio(self, f, texto):
+        al = f["alumno"]
+        for i in self.iids_alumno[id(al)]:
+            self._actualizar_fila(i)
+        self._detalle(f)
+        self._controles_alumno(al)
+        self.estado.set(f"{al['paginas'][0]}: {texto}. Vuelve a guardar el CSV / PDF corregido.")
+
+    def _cambiar_modelo(self):
+        f = self._seleccionada()
+        if not f:
+            return
+        al, nuevo = f["alumno"], self.modelo.get()
+        if not nuevo or nuevo == al["modelo"]:
+            return
+        L.fijar_modelo(al, nuevo)
+        self._tras_cambio(f, f"modelo cambiado a mano a {nuevo}")
+
+    def _poner_dni(self, f, dni):
+        al = f["alumno"]
+        otro = next((a for a in self.grupos.alumnos if a is not al and a["dni"] == L.normalizar_dni(dni)
+                     and 1 in a["hojas"]), None)
+        if otro and not messagebox.askyesno(
+                "DNI repetido", f"El DNI {L.normalizar_dni(dni)} ya está en el examen de "
+                                f"{otro['paginas'][0]}. ¿Ponerlo de todas formas?"):
+            return
+        L.fijar_dni(al, dni, self.lista)
+        quien = f" ({L.nombre_completo(al)})" if al["clave"] else ""
+        self._tras_cambio(f, f"DNI cambiado a mano a {al['dni']}{quien}")
+
+    def _aceptar_sugerencia(self):
+        f = self._seleccionada()
+        if f and f["alumno"].get("sugerencia"):
+            self._poner_dni(f, f["alumno"]["sugerencia"])
+
+    def _elegir_alumno(self):
+        f = self._seleccionada()
+        if f:
+            DialogoAlumno(self, f["alumno"], self.lista, lambda dni: self._poner_dni(f, dni))
 
     def _pintar(self):
         if self.img_actual is None:
@@ -354,8 +458,12 @@ class App(tk.Tk):
             return
         al, info = f["alumno"], f["info"]
         c, avisos = L.resultado(al, self.lay, self.sol_cargada)
-        t.insert("end", f"{f['etiqueta']}  ·  hoja {f['hoja']}  ·  DNI {al['dni'] or '—'}  ·  "
-                        f"modelo {al['modelo'] or '—'}", "negrita")
+        quien = f" ({L.nombre_completo(al)})" if al["clave"] else ""
+        if al.get("dni_manual"):
+            quien += f" [a mano; se leyó {al['dni_leido'] or 'nada'}]"
+        t.insert("end", f"{f['etiqueta']}  ·  hoja {f['hoja']}  ·  DNI {al['dni'] or '—'}{quien}  ·  "
+                        f"modelo {al['modelo'] or '—'}" + (" (a mano)" if al.get("modelo_manual") else ""),
+                 "negrita")
         if c:
             t.insert("end", f"   →  nota {c['nota']:.2f}".replace(".", ",") +
                      f"  ({c['aciertos']} aciertos, {c['errores']} errores, {c['blancos']} en blanco"
@@ -375,6 +483,65 @@ class App(tk.Tk):
             t.insert("end", f"{q:>3}:{txt}{extra:<4}", tag)
         if avisos:
             t.insert("end", "\n\nRevisar: " + "; ".join(avisos), "aviso")
+
+
+class DialogoAlumno(tk.Toplevel):
+    """Elegir el alumno de la lista (con buscador) o escribir el DNI a mano."""
+
+    def __init__(self, padre, al, lista, al_aceptar):
+        super().__init__(padre)
+        self.title(f"Alumno del examen {al['paginas'][0]}")
+        self.transient(padre)
+        self.geometry("520x440")
+        self.lista, self.al_aceptar = lista or {}, al_aceptar
+        ttk.Label(self, padding=(8, 8, 8, 0), text=f"DNI leído: {al.get('dni_leido') or al['dni'] or '—'}.  "
+                  + ("Busca por apellido, nombre o DNI, o escribe el DNI correcto:" if lista
+                     else "Escribe el DNI correcto (sin lista de alumnos no se pone nombre):")).pack(anchor="w")
+        self.texto = tk.StringVar()
+        e = ttk.Entry(self, textvariable=self.texto)
+        e.pack(fill="x", padx=8, pady=6)
+        e.focus_set()
+        self.caja = tk.Listbox(self, activestyle="dotbox", font=("Consolas", 10))
+        if lista:
+            self.caja.pack(fill="both", expand=True, padx=8)
+        self.caja.bind("<Double-Button-1>", lambda ev: self._aceptar())
+        bot = ttk.Frame(self, padding=8)
+        bot.pack(fill="x")
+        ttk.Button(bot, text="Cancelar", command=self.destroy).pack(side="right")
+        ttk.Button(bot, text="Aceptar", command=self._aceptar).pack(side="right", padx=6)
+        self.bind("<Return>", lambda ev: self._aceptar())
+        self.bind("<Escape>", lambda ev: self.destroy())
+        self.orden = sorted(self.lista, key=lambda k: L._sin_tildes(L.nombre_completo(self.lista[k])))
+        self.texto.trace_add("write", lambda *a: self._filtrar())
+        self._filtrar()
+        sug = al.get("sugerencia") or (al["dni"] if al["dni"] in self.lista else None)
+        if sug in self.visibles:
+            i = self.visibles.index(sug)
+            self.caja.selection_set(i)
+            self.caja.see(i)
+
+    def _filtrar(self):
+        q = L._sin_tildes(self.texto.get())
+        self.visibles = [k for k in self.orden
+                         if not q or q in L._sin_tildes(L.nombre_completo(self.lista[k])) or q in k]
+        self.caja.delete(0, "end")
+        for k in self.visibles:
+            self.caja.insert("end", f"{k}  {L.nombre_completo(self.lista[k])}")
+        if len(self.visibles) == 1:
+            self.caja.selection_set(0)
+
+    def _aceptar(self):
+        sel = self.caja.curselection()
+        if sel:
+            dni = self.visibles[sel[0]]
+        elif L.normalizar_dni(self.texto.get()):
+            dni = self.texto.get()
+        else:
+            messagebox.showwarning("Falta el alumno", "Elige un alumno de la lista o escribe un DNI "
+                                   "(hasta 8 cifras).", parent=self)
+            return
+        self.destroy()
+        self.al_aceptar(dni)
 
 
 if __name__ == "__main__":

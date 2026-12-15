@@ -29,6 +29,15 @@ Nota = (aciertos·acierto + errores·error) / (preguntas no anuladas·acierto) �
 Las preguntas con varias marcas cuentan como en blanco (y se avisan en "revisar").
 Si solo hay un modelo en las soluciones, se usa para todas las hojas.
 
+--alumnos lista.csv (o .xlsx): lista de clase con DNI, apellidos y nombre. Añade
+apellidos y nombre al CSV (y al PDF corregido), avisa de los DNI que no están en la
+lista (sugiriendo el alumno si solo hay uno parecido) y pone al final del CSV a los
+alumnos de la lista sin examen. Para los Erasmus, su código de 8 cifras como DNI.
+
+--modelo "escaneo.pdf p.2=D": modelo indicado a mano para el examen que empieza
+en esa página (p. ej., si no lo marcó); se puede repetir. En el CSV queda anotado.
+--dni "escaneo.pdf p.50=55080114": igual, para el DNI (con --alumnos pone el nombre).
+
 --corregido hojas.pdf: PDF con cada hoja escaneada (enderezada) y la corrección
 en rojo: X sobre cada respuesta equivocada y círculo en la correcta; en la hoja 1,
 aciertos, errores, en blanco (incluye las de varias marcas) y nota en sus casillas.
@@ -249,6 +258,9 @@ def pagina_corregida(gris, hoja, info, al, lay, sol):
     respuesta equivocada, círculo en la correcta y, en la hoja 1, las casillas rellenas."""
     im = Image.fromarray(gris).convert("RGB")
     d = ImageDraw.Draw(im)
+    if al.get("clave"):     # nombre según la lista de alumnos, entre la cabecera y "Apellidos y nombre"
+        d.text((188 * S, 31 * S), f"{nombre_completo(al)} · {al['clave']}", fill=ROJO,
+               font=_fuente(int(3.5 * S)), anchor="rm")
     rp = lay["respuestas"]
     clave = clave_de(al["modelo"], sol)
     if clave:
@@ -302,16 +314,171 @@ def guardar_revision(rec, info, carpeta, nombre):
     cv2.imencode(".png", dibujar(rec, info))[1].tofile(os.path.join(carpeta, limpio + ".png"))
 
 
-# --- Agrupación de hojas por estudiante -----------------------------------------
-class Agrupador:
-    """Junta las hojas 1, 2, ... de cada estudiante (en el orden del escaneo)."""
+# --- Lista de alumnos (opcional) -------------------------------------------------
+def _sin_tildes(s):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn").lower().strip()
 
-    def __init__(self):
-        self.alumnos, self.actual = [], None
+
+def normalizar_dni(s):
+    """'12345678Z', '1234567', 'X1234567L', '12.345.678-Z' -> 8 dígitos ('01234567'...).
+    La X/Y/Z inicial del NIE pasa a 0/1/2, como se pide en la hoja. None si no hay cifras."""
+    s = str(s).strip().upper()
+    if s and s[0] in "XYZ":
+        s = str("XYZ".index(s[0])) + s[1:]
+    cifras = "".join(c for c in s if c.isdigit())
+    if not cifras or len(cifras) > 8:
+        return None
+    return cifras.zfill(8)
+
+
+def _leer_tabla(ruta):
+    """Filas (listas de texto) de un CSV o de la primera hoja de un .xlsx."""
+    if ruta.lower().endswith((".xlsx", ".xlsm")):
+        try:
+            import openpyxl
+        except ImportError:
+            raise ValueError("para leer .xlsx hace falta openpyxl (py -m pip install openpyxl); "
+                             "o guarda la lista como CSV desde Excel")
+        wb = openpyxl.load_workbook(ruta, read_only=True, data_only=True)
+        filas = [["" if v is None else str(v) for v in fila] for fila in wb.worksheets[0].iter_rows(values_only=True)]
+        wb.close()
+        return filas
+    for cod in ("utf-8-sig", "cp1252", "latin-1"):     # latin-1 nunca falla
+        try:
+            with open(ruta, encoding=cod, newline="") as f:
+                texto = f.read()
+            break
+        except UnicodeDecodeError:
+            continue
+    try:
+        delim = csv.Sniffer().sniff(texto[:4096], delimiters=";,\t").delimiter
+    except csv.Error:
+        delim = ";"
+    return list(csv.reader(texto.splitlines(), delimiter=delim))
+
+
+def cargar_alumnos(ruta):
+    """Lista de clase -> {dni normalizado: {"dni", "apellidos", "nombre"}}. Lanza ValueError.
+
+    Necesita una fila de cabecera con una columna de DNI (DNI, NIF, NIE, Documento,
+    Número de ID...) y "Apellidos" + "Nombre", o una sola columna "Apellidos y nombre"."""
+    filas = [f for f in _leer_tabla(ruta) if any(c.strip() for c in f)]
+    if len(filas) < 2:
+        raise ValueError(f"{os.path.basename(ruta)} está vacío o no tiene cabecera")
+    cab = [_sin_tildes(c) for c in filas[0]]
+    if "paginas" in cab or "revisar" in cab:
+        raise ValueError(f"{os.path.basename(ruta)} es un CSV de resultados, no una lista de alumnos")
+
+    def col(pred):
+        return next((i for i, c in enumerate(cab) if pred(c)), None)
+
+    i_dni = col(lambda c: any(p in c for p in ("dni", "nif", "nie", "documento", "numero de id",
+                                                "id number", "idnumber", "pasaporte")))
+    i_ape = col(lambda c: "apellido" in c and "nombre" not in c)
+    i_nom = col(lambda c: "nombre" in c and "apellido" not in c and "usuario" not in c)
+    i_com = col(lambda c: ("apellido" in c and "nombre" in c) or "nombre completo" in c)
+    if i_dni is None:     # sin cabecera reconocible: la columna que más parece un DNI
+        cuenta = [sum(normalizar_dni(f[i]) is not None for f in filas[1:] if i < len(f))
+                  for i in range(len(filas[0]))]
+        if cuenta and max(cuenta) >= 0.8 * (len(filas) - 1):
+            i_dni = cuenta.index(max(cuenta))
+    if i_dni is None:
+        raise ValueError(f"no encuentro la columna del DNI en {os.path.basename(ruta)} "
+                         f"(cabecera: {'; '.join(filas[0])})")
+    if i_com is None and i_ape is None and i_nom is None:
+        raise ValueError(f"no encuentro las columnas de apellidos y nombre en {os.path.basename(ruta)}")
+
+    def celda(f, i):
+        return f[i].strip() if i is not None and i < len(f) else ""
+
+    lista, malos = {}, 0
+    for f in filas[1:]:
+        clave = normalizar_dni(celda(f, i_dni))
+        if clave is None:
+            malos += 1
+            continue
+        ape, nom = celda(f, i_ape), celda(f, i_nom)
+        if i_ape is None and i_nom is None:
+            ape = celda(f, i_com)
+        lista[clave] = {"dni": celda(f, i_dni), "apellidos": ape, "nombre": nom}
+    if not lista:
+        raise ValueError(f"ninguna fila de {os.path.basename(ruta)} tiene un DNI válido")
+    return lista
+
+
+def nombre_completo(p):
+    return ", ".join(x for x in (p.get("apellidos", ""), p.get("nombre", "")) if x)
+
+
+def buscar_alumno(dni, lista):
+    """DNI leído (8 caracteres, '?' = columna ilegible) -> (clave en la lista o None, aviso o None,
+    clave sugerida o None). Solo se asigna el nombre si el DNI coincide exactamente; si no,
+    se sugiere el candidato (si es único) para que el profesorado lo confirme."""
+    if dni in lista:
+        return dni, None, None
+    if "?" in dni:
+        cands = [k for k in lista if all(a in ("?", b) for a, b in zip(dni, k))]
+    else:
+        cands = [k for k in lista if sum(a != b for a, b in zip(dni, k)) == 1]
+    if len(cands) == 1:
+        return None, f"DNI no está en la lista; ¿es {nombre_completo(lista[cands[0]])} ({cands[0]})?", cands[0]
+    return None, "DNI no está en la lista de alumnos", None
+
+
+def fijar_dni(al, dni, lista=None):
+    """DNI indicado a mano (o sugerencia aceptada). Pone apellidos y nombre si está en la
+    lista y quita los avisos de lectura del DNI. Lanza ValueError si el DNI no es válido."""
+    clave = normalizar_dni(dni)
+    if clave is None:
+        raise ValueError(f"'{dni}' no es un DNI válido (hasta 8 cifras)")
+    if not al.get("dni_leido"):
+        al["dni_leido"] = al["dni"]
+    al["dni"] = clave
+    al["dni_manual"] = True
+    al["sugerencia"] = None
+    p = (lista or {}).get(clave)
+    al["clave"] = clave if p else None
+    al["apellidos"], al["nombre"] = (p["apellidos"], p["nombre"]) if p else ("", "")
+    al["avisos"] = [a for a in al["avisos"] if not a.startswith("DNI")]
+    if lista and not p:
+        al["avisos"].append("DNI no está en la lista de alumnos")
+
+
+def fijar_modelo(al, modelo):
+    """Modelo indicado a mano (p. ej. el alumno no lo marcó): sustituye al leído
+    y quita los avisos de lectura del modelo."""
+    al["modelo"] = modelo
+    al["modelo_manual"] = True
+    al["avisos"] = [a for a in al["avisos"] if not a.startswith("modelo ")]
+
+
+def modelos_posibles(lay, sol):
+    mo = lay.get("modelo")
+    return list(mo["etiquetas"]) if mo else sorted(sol["modelos"]) if sol else ["A"]
+
+
+def sin_examen(alumnos, lista):
+    """Claves de la lista que no aparecen en ningún examen leído."""
+    vistos = {al.get("clave") for al in alumnos}
+    return [k for k in lista if k not in vistos]
+
+
+# --- Agrupación de hojas por estudiante -----------------------------------------
+def _alumno(paginas, hojas, avisos, dni="", modelo=""):
+    return {"paginas": paginas, "dni": dni, "modelo": modelo, "respuestas": {}, "avisos": avisos,
+            "hojas": hojas, "clave": None, "apellidos": "", "nombre": "", "sugerencia": None}
+
+
+class Agrupador:
+    """Junta las hojas 1, 2, ... de cada estudiante (en el orden del escaneo).
+    Con lista de alumnos ({dni: datos}, ver cargar_alumnos) pone apellidos y nombre."""
+
+    def __init__(self, lista=None):
+        self.alumnos, self.actual, self.lista = [], None, lista
 
     def error(self, etiqueta, ex):
-        self.alumnos.append({"paginas": [etiqueta], "dni": "", "modelo": "", "respuestas": {},
-                             "avisos": [f"página ilegible: {ex}"], "hojas": set()})
+        self.alumnos.append(_alumno([etiqueta], set(), [f"página ilegible: {ex}"]))
         self.actual = None
         return self.alumnos[-1]
 
@@ -319,13 +486,23 @@ class Agrupador:
         """Añade una hoja leída; devuelve (alumno al que pertenece, aviso o None)."""
         aviso, act = None, self.actual
         if hoja == 1:
-            act = {"paginas": [etiqueta], "dni": info["dni"], "modelo": info["modelo"],
-                   "respuestas": {}, "avisos": [], "hojas": {1}}
+            act = _alumno([etiqueta], {1}, [], info["dni"], info["modelo"])
+            if "?" not in act["dni"]:
+                otro = next((al for al in self.alumnos if al["dni"] == act["dni"] and 1 in al["hojas"]), None)
+                if otro:
+                    act["avisos"].append(f"DNI repetido (también en {otro['paginas'][0]})")
+            if self.lista:
+                clave, av, act["sugerencia"] = buscar_alumno(act["dni"], self.lista)
+                if clave:
+                    act["clave"] = clave
+                    act["apellidos"] = self.lista[clave]["apellidos"]
+                    act["nombre"] = self.lista[clave]["nombre"]
+                if av:
+                    act["avisos"].append(av)
             self.alumnos.append(act)
         elif act is None or hoja in act["hojas"] or hoja - 1 not in act["hojas"]:
             aviso = f"hoja {hoja} fuera de orden; se registra aparte"
-            act = {"paginas": [etiqueta], "dni": "", "modelo": "", "respuestas": {},
-                   "avisos": [f"hoja {hoja} sin su hoja 1"], "hojas": {hoja}}
+            act = _alumno([etiqueta], {hoja}, [f"hoja {hoja} sin su hoja 1"])
             self.alumnos.append(act)
         else:
             act["paginas"].append(etiqueta)
@@ -410,9 +587,11 @@ def resultado(al, lay, sol):
     return c, avisos
 
 
-def escribir_csv(ruta, alumnos, lay, sol):
+def escribir_csv(ruta, alumnos, lay, sol, lista=None):
+    """Con lista de alumnos añade apellidos y nombre, y al final una fila por cada
+    alumno de la lista sin examen leído."""
     n = lay["respuestas"]["preguntas"]
-    campos = ["paginas", "dni", "modelo"]
+    campos = ["paginas", "dni"] + (["apellidos", "nombre"] if lista else []) + ["modelo"]
     if sol:
         campos += ["aciertos", "errores", "blancos", "multiples", "nota"]
     campos += ["revisar"] + [f"p{q}" for q in range(1, n + 1)]
@@ -421,14 +600,25 @@ def escribir_csv(ruta, alumnos, lay, sol):
         w.writerow(campos)
         for al in alumnos:
             c, avisos = resultado(al, lay, sol)
-            fila = [" + ".join(al["paginas"]), al["dni"], al["modelo"]]
+            fila = [" + ".join(al["paginas"]), al["dni"]]
+            if lista:
+                fila += [al["apellidos"], al["nombre"]]
+            fila.append(al["modelo"])
             if sol:
                 fila += [""] * 5 if c is None else [
                     c["aciertos"], c["errores"], c["blancos"], c["multiples"],
                     f"{c['nota']:.2f}".replace(".", ",")]
+            if al.get("modelo_manual"):         # queda constancia, pero no es un aviso
+                avisos = [f"(modelo {al['modelo']} puesto a mano)"] + avisos
+            if al.get("dni_manual"):
+                avisos = [f"(DNI puesto a mano; se leyó {al['dni_leido'] or 'nada'})"] + avisos
             fila.append("; ".join(avisos))
             fila += [al["respuestas"].get(q, "") for q in range(1, n + 1)]
             w.writerow(fila)
+        for k in sin_examen(alumnos, lista or {}):
+            p = lista[k]
+            w.writerow(["", k, p["apellidos"], p["nombre"], ""] + [""] * (5 if sol else 0)
+                       + ["sin examen (no presentado o DNI mal marcado)"] + [""] * n)
 
 
 # --- Principal --------------------------------------------------------------------
@@ -440,6 +630,13 @@ def main():
     p.add_argument("-o", "--salida", default="resultados.csv", help="CSV de salida (def. resultados.csv)")
     p.add_argument("--revision", help="carpeta donde guardar cada hoja con las lecturas dibujadas")
     p.add_argument("--corregido", help="PDF de salida con las hojas corregidas (requiere --soluciones)")
+    p.add_argument("-a", "--alumnos", help="lista de clase (CSV o .xlsx) con DNI, apellidos y nombre")
+    p.add_argument("-m", "--modelo", action="append", default=[], metavar="'PÁGINA=MOD'",
+                   help="fija a mano el modelo del examen que empieza en esa página, p. ej. "
+                        "--modelo \"escaneo.pdf p.2=D\" (se puede repetir)")
+    p.add_argument("-d", "--dni", action="append", default=[], metavar="'PÁGINA=DNI'",
+                   help="fija a mano el DNI del examen que empieza en esa página (con --alumnos "
+                        "pone también el nombre), p. ej. --dni \"escaneo.pdf p.50=55080114\"")
     p.add_argument("--dpi", type=int, default=200, help="resolución al leer los PDF (def. 200)")
     args = p.parse_args()
     if args.corregido and not args.soluciones:
@@ -449,10 +646,26 @@ def main():
         lay = json.load(f)
     try:
         sol = cargar_soluciones(args.soluciones, lay) if args.soluciones else None
-    except ValueError as ex:
+        lista = cargar_alumnos(args.alumnos) if args.alumnos else None
+    except (OSError, ValueError) as ex:
         sys.exit(f"error: {ex}")
+    if lista:
+        print(f"Lista de alumnos: {len(lista)} con DNI")
+    fijos = {}
+    validos = modelos_posibles(lay, sol)
+    for m in args.modelo:
+        pag, _, mod = m.rpartition("=")
+        if not pag or mod.strip().upper() not in validos:
+            sys.exit(f"error: --modelo \"{m}\": usa \"PÁGINA=MODELO\" con modelo {', '.join(validos)}")
+        fijos[pag.strip()] = mod.strip().upper()
+    dnis = {}
+    for m in args.dni:
+        pag, _, d = m.rpartition("=")
+        if not pag or normalizar_dni(d) is None:
+            sys.exit(f"error: --dni \"{m}\": usa \"PÁGINA=DNI\" (hasta 8 cifras)")
+        dnis[pag.strip()] = d.strip()
 
-    grupos, hojas = Agrupador(), []
+    grupos, hojas = Agrupador(lista), []
     for etiqueta, img in paginas(args.escaneos, args.dpi):
         try:
             rec, hoja, info = analizar(img, lay)
@@ -469,16 +682,33 @@ def main():
             hojas.append((etiqueta, hoja, info, rec.orig, al))
         if aviso:
             print(f"{etiqueta}: AVISO, {aviso}")
-        print(f"{etiqueta}: hoja {hoja}" + (f", DNI {info['dni']}, modelo {info['modelo']}" if hoja == 1 else "")
-              + (f"  [{'; '.join(info['avisos'])}]" if info["avisos"] else ""))
+        quien = f" ({nombre_completo(al)})" if hoja == 1 and al["clave"] else ""
+        avs = al["avisos"] if hoja == 1 else info["avisos"]     # en la hoja 1, también los de la lista
+        print(f"{etiqueta}: hoja {hoja}" + (f", DNI {info['dni']}{quien}, modelo {info['modelo']}" if hoja == 1 else "")
+              + (f"  [{'; '.join(avs)}]" if avs else ""))
 
-    escribir_csv(args.salida, grupos.alumnos, lay, sol)
+    for al in grupos.alumnos:
+        pag = al["paginas"][0]
+        if pag in fijos and 1 in al["hojas"]:
+            fijar_modelo(al, fijos.pop(pag))
+            print(f"{pag}: modelo fijado a mano en {al['modelo']}")
+        if pag in dnis and 1 in al["hojas"]:
+            fijar_dni(al, dnis.pop(pag), lista)
+            print(f"{pag}: DNI fijado a mano en {al['dni']}" + (f" ({nombre_completo(al)})" if al["clave"] else ""))
+    for pag in list(fijos) + list(dnis):
+        print(f"AVISO: --modelo/--dni: no hay ningún examen que empiece en \"{pag}\"")
+
+    escribir_csv(args.salida, grupos.alumnos, lay, sol, lista)
     if args.corregido:
         escribir_pdf_corregido(args.corregido, hojas, lay, sol)
         print(f"Hojas corregidas -> {args.corregido}")
     dudosos = sum(1 for al in grupos.alumnos if resultado(al, lay, sol)[1])
     print(f"\n{len(grupos.alumnos)} examen(es) -> {args.salida}"
           + (f"  ({dudosos} con avisos: mira la columna 'revisar')" if dudosos else ""))
+    if lista:
+        faltan = len(sin_examen(grupos.alumnos, lista))
+        if faltan:
+            print(f"{faltan} alumno(s) de la lista sin examen: van al final del CSV")
 
 
 if __name__ == "__main__":
