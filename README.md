@@ -6,7 +6,7 @@ Herramientas para generar hojas de respuestas tipo test (OMR), leerlas desde el 
 |---|---|
 | `gen_hoja.py` | Genera la hoja de respuestas en LaTeX/TikZ (`.tex`, y `.pdf` si se pide) y su *layout* (`_layout.json`) con la posición de cada burbuja. |
 | `lector.py` | Lee los escaneos (PDF o imágenes), detecta DNI, modelo y respuestas, y opcionalmente corrige y calcula la nota. Escribe un CSV. |
-| `revisor_gui.py` | Interfaz gráfica del lector: muestra cada hoja según se lee y permite guardar el CSV. |
+| `revisor_gui.py` | Interfaz gráfica: genera la hoja, edita las soluciones de cada modelo y lee/corrige los escaneos mostrando cada hoja según se lee. |
 
 ## Requisitos
 
@@ -24,7 +24,9 @@ py -m pip install -r requirements.txt
 
 ### 1. Generar la hoja de respuestas
 
-Con un fichero de configuración (recomendado):
+**Desde la interfaz gráfica** (`py revisor_gui.py`): pulsa **Nueva…**, junto al desplegable de la hoja. El formulario parte de los datos de la hoja elegida, así que basta con cambiar el título, la fecha o el número de preguntas. Debajo de los números se ve cuántas hojas ocupará el examen. Elige dónde guardarla con **Guardar como** y pulsa **Generar**. Se crean el `.tex`, el `_layout.json` y, si está marcado y hay `pdflatex`, el `.pdf` (se ofrece abrirlo). Si marcas la casilla, también se guarda `<nombre>.json` con la configuración. La nueva hoja queda elegida en el desplegable. **Copiar datos de otra hoja…** carga los datos de cualquier `_layout.json` o `.json` de configuración.
+
+**Por línea de órdenes**, con un fichero de configuración:
 
 ```bash
 py gen_hoja.py --config hoja.json --pdf
@@ -65,7 +67,11 @@ Se generan `<salida>.tex`, `<salida>_layout.json` y, con `--pdf`, `<salida>.pdf`
 
 ### 2. Preparar las soluciones (opcional)
 
-Sin soluciones, el lector solo lee las respuestas. Para corregir, crea un JSON así:
+Sin soluciones, el lector solo lee las respuestas.
+
+**Desde la interfaz gráfica**: elige la hoja y pulsa **Editar…**, junto al desplegable de las soluciones. Se abren las soluciones elegidas, o unas nuevas si está en "(ninguna)". Hay una pestaña por modelo. En cada pregunta se pulsa la respuesta correcta (**–** = anulada), o se escribe la clave de corrido en el campo de arriba (`abcda bcdab…`). Los dos se mantienen sincronizados y un contador avisa si faltan o sobran respuestas. Abajo están la puntuación por acierto y por error y la nota máxima. **Guardar** (o Ctrl+S) escribe el JSON. Si ya has leído un PDF, las notas se recalculan al momento, y lo mismo pasa al cambiar el desplegable de soluciones. Se puede guardar una clave incompleta para terminarla después, pero no se podrá corregir con ella hasta completarla.
+
+**A mano**, crea un JSON así:
 
 ```json
 {

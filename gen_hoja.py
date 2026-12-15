@@ -82,7 +82,7 @@ def tex(s):
     out = "".join(ESPECIALES.get(c, ACENTOS.get(c, c)) for c in str(s))
     if any(ord(c) > 127 for c in out):
         malos = sorted({c for c in out if ord(c) > 127})
-        sys.exit(f"error: caracteres sin traducción a LaTeX: {' '.join(malos)}")
+        raise ValueError(f"caracteres sin traducción a LaTeX: {' '.join(malos)}")
     return out
 
 
@@ -118,7 +118,7 @@ def planificar(n, k):
         if mejor is None or hojas < mejor[0]:
             mejor = (hojas, t, cap1, capn)
     if mejor is None:
-        sys.exit(f"error: {k} opciones no caben a lo ancho de la hoja")
+        raise ValueError(f"{k} opciones no caben a lo ancho de la hoja")
     _, t, cap1, capn = mejor
     qs = list(range(1, n + 1))
     reparto = [qs[:cap1]] if cap1 else [[]]
@@ -284,21 +284,43 @@ def leer_config():
             sys.exit(f"error: claves desconocidas en {args.config}: {', '.join(sorted(desconocidas))}")
         cfg.update(fich)
     cfg.update({c: v for c, v in vars(args).items() if c in DEFAULTS and v is not None})
-
-    if cfg["preguntas"] < 1:
-        sys.exit("error: tiene que haber al menos 1 pregunta")
-    if not 2 <= cfg["opciones"] <= MAX_OPC:
-        sys.exit(f"error: las opciones deben estar entre 2 y {MAX_OPC}")
-    if not 0 <= cfg["modelos"] <= MAX_MOD:
-        sys.exit(f"error: los modelos deben estar entre 0 y {MAX_MOD}")
     return cfg, args.pdf
+
+
+def validar(cfg):
+    """Completa cfg con DEFAULTS y comprueba los valores. Lanza ValueError si algo no vale."""
+    desconocidas = set(cfg) - set(DEFAULTS)
+    if desconocidas:
+        raise ValueError(f"claves desconocidas: {', '.join(sorted(desconocidas))}")
+    cfg = {**DEFAULTS, **cfg}
+    for c in ("preguntas", "opciones", "modelos"):
+        try:
+            cfg[c] = int(cfg[c])
+        except (TypeError, ValueError):
+            raise ValueError(f"\"{c}\" tiene que ser un número entero") from None
+    if cfg["preguntas"] < 1:
+        raise ValueError("tiene que haber al menos 1 pregunta")
+    if not 2 <= cfg["opciones"] <= MAX_OPC:
+        raise ValueError(f"las opciones deben estar entre 2 y {MAX_OPC}")
+    if not 0 <= cfg["modelos"] <= MAX_MOD:
+        raise ValueError(f"los modelos deben estar entre 0 y {MAX_MOD}")
+    if not str(cfg["salida"]).strip():
+        raise ValueError("falta el nombre de los ficheros de salida")
+    for c in ("asignatura", "grado", "curso", "fecha", "titulo", "universidad", "subtitulo"):
+        tex(cfg[c])                       # caracteres que LaTeX no admite
+    return cfg
 
 
 LETRAS, MODELOS = "abcdefghij", "ABCDEF"
 
 
-def main():
-    cfg, pdf = leer_config()
+def generar(cfg, pdf=False, base=None):
+    """Escribe <base>.tex, <base>_layout.json y, con pdf=True, <base>.pdf.
+    base = ruta sin extensión (por defecto cfg["salida"], relativa a la carpeta actual).
+    Devuelve {"tex", "layout", "pdf" (o None), "resumen"}. Lanza ValueError si la
+    configuración no vale y RuntimeError si falla pdflatex."""
+    cfg = validar(cfg)
+    base = base or cfg["salida"]
     n, k = cfg["preguntas"], cfg["opciones"]
     t, reparto = planificar(n, k)
     n_hojas = len(reparto)
@@ -336,7 +358,6 @@ def main():
         a(r"\end{tikzpicture}")
     a(r"\end{document}")
 
-    base = cfg["salida"]
     with open(base + ".tex", "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
 
@@ -368,21 +389,38 @@ def main():
     with open(base + "_layout.json", "w", encoding="utf-8") as f:
         json.dump(layout, f, ensure_ascii=False, indent=2)
 
-    print(f"{base}.tex y {base}_layout.json: {n} preguntas x {k} opciones, "
-          f"{n_hojas} hoja(s), burbujas de radio {t[0]} mm")
+    out = {"tex": base + ".tex", "layout": base + "_layout.json", "pdf": None,
+           "resumen": f"{n} preguntas x {k} opciones, {n_hojas} hoja(s), burbujas de radio {t[0]} mm"}
 
     if pdf:
         carpeta, nombre = os.path.split(os.path.abspath(base + ".tex"))
-        res = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", nombre],
-                             cwd=carpeta, capture_output=True, text=True, errors="replace")
+        try:
+            res = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", nombre],
+                                 cwd=carpeta, capture_output=True, text=True, errors="replace",
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except FileNotFoundError:
+            raise RuntimeError("no se encuentra pdflatex: instala MiKTeX o TeX Live "
+                               "(o genera solo el .tex)") from None
         if res.returncode != 0:
-            sys.exit("error al compilar con pdflatex; mira el .log\n" + res.stdout[-1500:])
+            raise RuntimeError("error al compilar con pdflatex; mira el .log\n" + res.stdout[-1500:])
         for ext in (".aux", ".log"):
             try:
                 os.remove(os.path.join(carpeta, nombre[:-4] + ext))
             except OSError:
                 pass
-        print(f"{base}.pdf")
+        out["pdf"] = base + ".pdf"
+    return out
+
+
+def main():
+    cfg, pdf = leer_config()
+    try:
+        out = generar(cfg, pdf)
+    except (ValueError, RuntimeError) as ex:
+        sys.exit(f"error: {ex}")
+    print(f"{out['tex']} y {out['layout']}: {out['resumen']}")
+    if out["pdf"]:
+        print(out["pdf"])
 
 
 if __name__ == "__main__":

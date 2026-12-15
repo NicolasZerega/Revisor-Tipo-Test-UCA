@@ -6,11 +6,16 @@ Elige la hoja (layout), las soluciones y, si quieres nombres, la lista de alumno
 (CSV o .xlsx con DNI, apellidos y nombre); abre el PDF del escáner y verás cada
 página según la va leyendo el lector: verde = marcada, naranja = dudosa,
 gris = vacía. Al terminar, "Guardar CSV…" escribe el mismo CSV que lector.py.
+
+"Nueva…" (junto a la hoja) genera una hoja de respuestas como gen_hoja.py, y
+"Editar…" (junto a las soluciones) abre un editor de las claves de cada modelo.
 """
 import glob
 import json
+import math
 import os
 import queue
+import shutil
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -20,6 +25,7 @@ import numpy as np
 import pymupdf
 from PIL import Image, ImageTk
 
+import gen_hoja as G
 import lector as L
 
 CARPETA = os.path.dirname(os.path.abspath(__file__))
@@ -68,6 +74,7 @@ class App(tk.Tk):
         self.cola, self.parar, self.hilo = queue.Queue(), threading.Event(), None
         self.filas = {}          # iid -> dict(etiqueta, hoja, info, jpg, error, alumno)
         self.iids_alumno = {}    # id(alumno) -> [iid, ...]
+        self.lay, self.sol_cargada = None, None   # los de la última lectura
         self.img_actual = None   # PIL.Image de la página seleccionada
         self.foto = None
         self._construir()
@@ -78,21 +85,24 @@ class App(tk.Tk):
         barra = ttk.Frame(self, padding=6)
         barra.pack(fill="x")
         ttk.Label(barra, text="Hoja (layout):").pack(side="left")
-        layouts = sorted(os.path.basename(p) for p in glob.glob(os.path.join(CARPETA, "*_layout.json")))
-        self.layout = ttk.Combobox(barra, values=layouts, width=30)
+        layouts = self._ficheros_layout()
+        self.layout = ttk.Combobox(barra, values=layouts, width=26)
         if layouts:
             self.layout.set(layouts[0])
         self.layout.pack(side="left", padx=(4, 0))
         ttk.Button(barra, text="…", width=3, command=lambda: self._elegir(
-            self.layout, [("Layout", "*_layout.json"), ("JSON", "*.json")])).pack(side="left", padx=(2, 12))
+            self.layout, [("Layout", "*_layout.json"), ("JSON", "*.json")])).pack(side="left", padx=(2, 0))
+        ttk.Button(barra, text="Nueva…", command=self._nueva_hoja).pack(side="left", padx=(2, 12))
 
         ttk.Label(barra, text="Soluciones:").pack(side="left")
         sols = [SIN_SOL] + self._ficheros_soluciones()
-        self.sol = ttk.Combobox(barra, values=sols, width=30)
+        self.sol = ttk.Combobox(barra, values=sols, width=26)
         self.sol.set(sols[1] if len(sols) > 1 else SIN_SOL)
+        self.sol.bind("<<ComboboxSelected>>", lambda e: self._recargar_soluciones())
         self.sol.pack(side="left", padx=(4, 0))
         ttk.Button(barra, text="…", width=3, command=lambda: self._elegir(
-            self.sol, [("JSON", "*.json")])).pack(side="left", padx=(2, 12))
+            self.sol, [("JSON", "*.json")], self._recargar_soluciones)).pack(side="left", padx=(2, 0))
+        ttk.Button(barra, text="Editar…", command=self._editar_soluciones).pack(side="left", padx=(2, 12))
 
         ttk.Label(barra, text="Alumnos:").pack(side="left")
         listas = [SIN_LISTA] + self._ficheros_alumnos()
@@ -185,6 +195,9 @@ class App(tk.Tk):
         self.detalle.pack(fill="x", pady=(4, 0))
         panel.add(dch, weight=3)
 
+    def _ficheros_layout(self):
+        return sorted(os.path.basename(p) for p in glob.glob(os.path.join(CARPETA, "*_layout.json")))
+
     def _ficheros_soluciones(self):
         res = []
         for p in sorted(glob.glob(os.path.join(CARPETA, "*.json"))):
@@ -210,13 +223,74 @@ class App(tk.Tk):
                 pass
         return res
 
-    def _elegir(self, combo, tipos):
+    def _elegir(self, combo, tipos, despues=None):
         p = filedialog.askopenfilename(initialdir=CARPETA, filetypes=tipos)
         if p:
             combo.set(p)
+            if despues:
+                despues()
 
     def _ruta(self, nombre):
         return nombre if os.path.isabs(nombre) else os.path.join(CARPETA, nombre)
+
+    def _nombre(self, ruta):
+        """Nombre corto para los desplegables si el fichero está en la carpeta del programa."""
+        r = os.path.abspath(ruta)
+        return os.path.basename(r) if os.path.normcase(os.path.dirname(r)) == os.path.normcase(CARPETA) else r
+
+    # --- Generar la hoja y editar las soluciones -------------------------------------
+    def _nueva_hoja(self):
+        cfg = dict(G.DEFAULTS)
+        try:            # parte de la hoja elegida, para cambiar solo lo que haga falta
+            with open(self._ruta(self.layout.get()), encoding="utf-8") as f:
+                cfg.update({c: v for c, v in json.load(f)["config"].items() if c in G.DEFAULTS})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        DialogoHoja(self, cfg, self._usar_layout)
+
+    def _usar_layout(self, ruta):
+        self.layout.configure(values=self._ficheros_layout())
+        self.layout.set(self._nombre(ruta))
+
+    def _editar_soluciones(self):
+        try:
+            with open(self._ruta(self.layout.get()), encoding="utf-8") as f:
+                lay = json.load(f)
+            lay["respuestas"]["preguntas"], lay["respuestas"]["opciones"]
+        except (OSError, ValueError, KeyError, TypeError) as ex:
+            messagebox.showerror("Falta la hoja", "Elige primero la hoja (layout) del examen, o genérala "
+                                 f"con «Nueva…»: las soluciones dependen de sus preguntas y opciones.\n\n{ex}")
+            return
+        s = self.sol.get()
+        DialogoSoluciones(self, lay, os.path.basename(self.layout.get()),
+                          None if s in ("", SIN_SOL) else self._ruta(s), self._usar_soluciones)
+
+    def _usar_soluciones(self, ruta):
+        self.sol.configure(values=[SIN_SOL] + self._ficheros_soluciones())
+        self.sol.set(self._nombre(ruta))
+        self._recargar_soluciones()
+
+    def _recargar_soluciones(self):
+        """Si ya hay hojas leídas, las vuelve a corregir con las soluciones elegidas."""
+        if not self.filas or self.lay is None:
+            return
+        s = self.sol.get()
+        try:
+            self.sol_cargada = None if s in ("", SIN_SOL) else L.cargar_soluciones(self._ruta(s), self.lay)
+        except (OSError, ValueError, KeyError) as ex:
+            self.estado.set(f"No se pudo corregir con {os.path.basename(s)}: {ex}")
+            return
+        for iid in self.filas:
+            self._actualizar_fila(iid)
+        f = self._seleccionada()
+        if f:
+            self._controles_alumno(f["alumno"])
+            self._detalle(f)
+        leyendo = self.hilo is not None and self.hilo.is_alive()
+        self.b_pdf.configure(state="normal" if self.sol_cargada and self.grupos.alumnos and not leyendo
+                             else "disabled")
+        self.estado.set("Notas recalculadas con " + (os.path.basename(s) if self.sol_cargada else "ninguna solución")
+                        + ". Vuelve a guardar el CSV / PDF corregido.")
 
     # --- Lectura ----------------------------------------------------------------
     def abrir(self):
@@ -542,6 +616,495 @@ class DialogoAlumno(tk.Toplevel):
             return
         self.destroy()
         self.al_aceptar(dni)
+
+
+
+
+# --- Generar la hoja de respuestas ---------------------------------------------------
+TEXTOS_HOJA = [("asignatura", "Asignatura"), ("grado", "Grado"), ("curso", "Curso"),
+               ("fecha", "Fecha (opcional)"), ("titulo", "Título"), ("universidad", "Universidad"),
+               ("subtitulo", "Subtítulo")]
+NUMEROS_HOJA = [("preguntas", "Preguntas", 1, 300, ""),
+                ("opciones", "Opciones por pregunta", 2, G.MAX_OPC, "letras a, b, c…"),
+                ("modelos", "Modelos de examen", 0, G.MAX_MOD, "0 o 1 = sin casilla de modelo")]
+
+
+class DialogoHoja(tk.Toplevel):
+    """Formulario con los mismos datos que gen_hoja.py; genera .tex, _layout.json y PDF."""
+
+    def __init__(self, padre, cfg, al_generar):
+        super().__init__(padre)
+        self.title("Generar hoja de respuestas")
+        self.transient(padre)
+        self.resizable(False, False)
+        self.al_generar, self.vars, self.hilo, self.confirmada = al_generar, {}, None, None
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+        f.columnconfigure(1, weight=1)
+        arr = ttk.Frame(f)
+        arr.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+        ttk.Button(arr, text="Copiar datos de otra hoja…", command=self._cargar).pack(side="left")
+        ttk.Label(arr, text="  (su _layout.json o su .json de configuración)", foreground="#555").pack(side="left")
+        fila = 1
+        for c, t in TEXTOS_HOJA:
+            ttk.Label(f, text=t + ":").grid(row=fila, column=0, sticky="w", pady=2, padx=(0, 8))
+            self.vars[c] = tk.StringVar()
+            ttk.Entry(f, textvariable=self.vars[c], width=56).grid(row=fila, column=1, columnspan=2,
+                                                                   sticky="ew", pady=2)
+            fila += 1
+        ttk.Separator(f).grid(row=fila, column=0, columnspan=3, sticky="ew", pady=8)
+        fila += 1
+        for c, t, lo, hi, nota in NUMEROS_HOJA:
+            ttk.Label(f, text=t + ":").grid(row=fila, column=0, sticky="w", pady=2)
+            self.vars[c] = tk.StringVar()
+            ttk.Spinbox(f, from_=lo, to=hi, textvariable=self.vars[c], width=6).grid(
+                row=fila, column=1, sticky="w", pady=2)
+            ttk.Label(f, text=nota, foreground="#555").grid(row=fila, column=2, sticky="w")
+            fila += 1
+        self.plan = tk.StringVar()
+        ttk.Label(f, textvariable=self.plan, foreground="#1a5fb4").grid(row=fila, column=0, columnspan=3,
+                                                                        sticky="w", pady=(4, 0))
+        fila += 1
+        ttk.Separator(f).grid(row=fila, column=0, columnspan=3, sticky="ew", pady=8)
+        fila += 1
+        ttk.Label(f, text="Guardar como:").grid(row=fila, column=0, sticky="w")
+        self.salida = tk.StringVar()
+        ttk.Entry(f, textvariable=self.salida).grid(row=fila, column=1, sticky="ew")
+        ttk.Button(f, text="…", width=3, command=self._elegir_salida).grid(row=fila, column=2, sticky="w",
+                                                                           padx=(2, 0))
+        fila += 1
+        ttk.Label(f, foreground="#555", wraplength=520, justify="left",
+                  text="Se crean <nombre>.tex, <nombre>_layout.json (el lector lo necesita para leer "
+                       "estas hojas: no lo borres) y <nombre>.pdf para imprimir.").grid(
+            row=fila, column=0, columnspan=3, sticky="w", pady=(2, 4))
+        fila += 1
+        hay_latex = shutil.which("pdflatex") is not None
+        self.pdf = tk.BooleanVar(value=hay_latex)
+        ttk.Checkbutton(f, variable=self.pdf, text="Compilar el PDF (necesita pdflatex: MiKTeX o TeX Live)"
+                        + ("" if hay_latex else " — no se encuentra pdflatex")).grid(
+            row=fila, column=0, columnspan=3, sticky="w")
+        fila += 1
+        self.guardar_cfg = tk.BooleanVar(value=True)
+        ttk.Checkbutton(f, variable=self.guardar_cfg,
+                        text="Guardar también la configuración (<nombre>.json, para gen_hoja.py --config)").grid(
+            row=fila, column=0, columnspan=3, sticky="w")
+        fila += 1
+        bot = ttk.Frame(f)
+        bot.grid(row=fila, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.estado = tk.StringVar()
+        ttk.Label(bot, textvariable=self.estado).pack(side="left")
+        self.b_cerrar = ttk.Button(bot, text="Cerrar", command=self._cerrar)
+        self.b_cerrar.pack(side="right")
+        self.b_generar = ttk.Button(bot, text="Generar", command=self._generar)
+        self.b_generar.pack(side="right", padx=6)
+        self.protocol("WM_DELETE_WINDOW", self._cerrar)
+        self.bind("<Escape>", lambda e: self._cerrar())
+
+        self._poner(cfg)
+        for c in ("preguntas", "opciones", "modelos"):
+            self.vars[c].trace_add("write", lambda *a: self._previsualizar())
+        self._previsualizar()
+
+    def _poner(self, cfg):
+        cfg = {**G.DEFAULTS, **{c: v for c, v in cfg.items() if c in G.DEFAULTS}}
+        for c, v in self.vars.items():
+            v.set(str(cfg[c]))
+        s = str(cfg["salida"])
+        self.salida.set(os.path.normpath(s if os.path.isabs(s) else os.path.join(CARPETA, s)))
+        self.confirmada = None
+
+    def _cargar(self):
+        p = filedialog.askopenfilename(parent=self, initialdir=CARPETA, title="Hoja de la que copiar los datos",
+                                       filetypes=[("Layout o configuración", "*.json")])
+        if not p:
+            return
+        try:
+            with open(p, encoding="utf-8") as fh:
+                d = json.load(fh)
+            d = d.get("config", d)
+            if not isinstance(d, dict) or not isinstance(d.get("preguntas"), int):
+                raise ValueError("no parece la configuración de una hoja de respuestas")
+        except (OSError, ValueError, AttributeError) as ex:
+            messagebox.showerror("No se puede usar", f"{os.path.basename(p)}: {ex}", parent=self)
+            return
+        self._poner(d)
+
+    def _previsualizar(self):
+        try:
+            n, k, m = (int(self.vars[c].get()) for c in ("preguntas", "opciones", "modelos"))
+            if n < 1 or not 2 <= k <= G.MAX_OPC or not 0 <= m <= G.MAX_MOD:
+                raise ValueError
+            t, reparto = G.planificar(n, k)
+        except ValueError:
+            self.plan.set("")
+            return
+        mods = f"modelos {G.MODELOS[0]}–{G.MODELOS[m - 1]}" if m > 1 else "sin modelo"
+        self.plan.set(f"→ opciones {G.LETRAS[0]}–{G.LETRAS[k - 1]}, {mods}; "
+                      f"{len(reparto)} hoja(s) por alumno, burbujas de {t[0]} mm de radio")
+
+    def _base(self):
+        b = self.salida.get().strip()
+        if os.path.splitext(b)[1].lower() in (".pdf", ".tex", ".json"):
+            b = os.path.splitext(b)[0]
+        if b.endswith("_layout"):
+            b = b[:-len("_layout")]
+        return os.path.normpath(b if os.path.isabs(b) else os.path.join(CARPETA, b)) if b else ""
+
+    def _elegir_salida(self):
+        b = self._base() or os.path.join(CARPETA, G.DEFAULTS["salida"])
+        p = filedialog.asksaveasfilename(parent=self, initialdir=os.path.dirname(b),
+                                         initialfile=os.path.basename(b) + ".pdf", defaultextension=".pdf",
+                                         filetypes=[("PDF", "*.pdf")], title="Guardar la hoja como")
+        if p:
+            self.salida.set(os.path.normpath(os.path.splitext(p)[0]))
+            self.confirmada = self._base()          # el diálogo ya ha preguntado si sobrescribir
+
+    def _generar(self):
+        base = self._base()
+        cfg = {c: v.get().strip() for c, v in self.vars.items()}
+        cfg["salida"] = os.path.basename(base)
+        try:
+            if not base:
+                raise ValueError("falta el nombre de los ficheros (Guardar como)")
+            if not os.path.isdir(os.path.dirname(base)):
+                raise ValueError(f"no existe la carpeta {os.path.dirname(base)}")
+            cfg = G.validar(cfg)
+        except ValueError as ex:
+            messagebox.showerror("Revisa los datos", str(ex), parent=self)
+            return
+        if (base != self.confirmada and os.path.exists(base + "_layout.json") and not messagebox.askyesno(
+                "Ya existe", f"Ya existe {os.path.basename(base)}_layout.json y se sobrescribirá.\n\n"
+                "Si ya imprimiste hojas con él y cambias las preguntas, las opciones o los modelos, "
+                "no podrás leerlas. ¿Seguir?", icon="warning", parent=self)):
+            return
+        self.b_generar.configure(state="disabled")
+        self.b_cerrar.configure(state="disabled")
+        pdf = self.pdf.get()
+        self.estado.set("Compilando el PDF…" if pdf else "Generando…")
+        self.config(cursor="watch")
+        self.resultado = None
+
+        def tarea():
+            try:
+                self.resultado = ("ok", G.generar(cfg, pdf, base))
+            except Exception as ex:                   # ValueError, RuntimeError (pdflatex), OSError
+                self.resultado = ("error", ex)
+
+        self.hilo = threading.Thread(target=tarea, daemon=True)
+        self.hilo.start()
+        self._esperar(cfg, base)
+
+    def _esperar(self, cfg, base):
+        if self.hilo.is_alive():
+            self.after(150, self._esperar, cfg, base)
+            return
+        self.config(cursor="")
+        self.b_generar.configure(state="normal")
+        self.b_cerrar.configure(state="normal")
+        self.estado.set("")
+        tipo, res = self.resultado
+        if tipo == "error":
+            hecho = os.path.exists(base + "_layout.json") and isinstance(res, RuntimeError)
+            if hecho:
+                self.al_generar(base + "_layout.json")
+            messagebox.showerror("No se pudo generar", str(res) + (
+                "\n\nEl .tex y el _layout.json sí se han creado." if hecho else ""), parent=self)
+            return
+        if self.guardar_cfg.get():
+            try:
+                with open(base + ".json", "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh, ensure_ascii=False, indent=2)
+            except OSError as ex:
+                messagebox.showwarning("Configuración", f"No se pudo guardar {base}.json:\n{ex}", parent=self)
+        self.al_generar(res["layout"])
+        texto = (f"{res['resumen']}.\n\nCreados en {os.path.dirname(base)}:\n  {os.path.basename(res['tex'])}\n"
+                 f"  {os.path.basename(res['layout'])}" + (f"\n  {os.path.basename(res['pdf'])}" if res["pdf"] else ""))
+        self.destroy()
+        if res["pdf"]:
+            if messagebox.askyesno("Hoja generada", texto + "\n\n¿Abrir el PDF?", parent=self.master):
+                try:
+                    os.startfile(res["pdf"])
+                except (OSError, AttributeError) as ex:
+                    messagebox.showerror("No se pudo abrir", str(ex), parent=self.master)
+        else:
+            messagebox.showinfo("Hoja generada", texto + "\n\nCompila el .tex con pdflatex para imprimirla.",
+                                parent=self.master)
+
+    def _cerrar(self):
+        if self.hilo is None or not self.hilo.is_alive():
+            self.destroy()
+
+
+# --- Editor de soluciones --------------------------------------------------------------
+class DialogoSoluciones(tk.Toplevel):
+    """Una pestaña por modelo con una fila de botones (a, b, c… y – = anulada) por pregunta,
+    y un campo para escribir la clave de corrido. Guarda el JSON que lee lector.py."""
+    POR_COLUMNA = 20
+
+    def __init__(self, padre, lay, nombre_lay, ruta, al_guardar):
+        super().__init__(padre)
+        self.transient(padre)
+        self.lay, self.ruta, self.al_guardar = lay, ruta, al_guardar
+        self.nombre_lay = nombre_lay
+        self.n = lay["respuestas"]["preguntas"]
+        self.letras = list(lay["respuestas"]["opciones"])
+        self.cargando, self.cambios = True, False
+        sol = {}
+        if ruta:
+            try:
+                with open(ruta, encoding="utf-8") as fh:
+                    sol = json.load(fh)
+                if not isinstance(sol.get("modelos"), dict):
+                    raise ValueError('no tiene el bloque "modelos"')
+            except (OSError, ValueError, AttributeError) as ex:
+                messagebox.showwarning("Soluciones", f"No se pudo abrir {os.path.basename(ruta)} ({ex}); "
+                                       "se empieza con unas nuevas.", parent=padre)
+                sol, self.ruta = {}, None
+        self.modelos = L.modelos_posibles(lay, None)
+        self.modelos += [m for m in sol.get("modelos", {}) if m not in self.modelos]
+        k = len(self.letras)
+        alto = min(self.n, self.POR_COLUMNA) * 29 + 330
+        ancho = min(max(math.ceil(self.n / self.POR_COLUMNA) * (k + 2) * 30 + 80, 760), 1300)
+        self.geometry(f"{ancho}x{min(alto, 900)}")
+        self.minsize(640, 420)
+
+        cab = ttk.Frame(self, padding=(10, 8, 10, 0))
+        cab.pack(fill="x")
+        ttk.Label(cab, text=f"Hoja: {nombre_lay}  ·  {self.n} preguntas  ·  opciones "
+                            f"{self.letras[0]}–{self.letras[-1]}  ·  "
+                            + (f"modelos {', '.join(self.modelos)}" if len(self.modelos) > 1 else "un solo modelo"),
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(cab, foreground="#555", text="Pulsa la respuesta correcta de cada pregunta (– = anulada) "
+                  "o escríbela de corrido arriba de cada pestaña.").pack(anchor="w")
+
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=10, pady=6)
+        self.pestanas = {}
+        for m in self.modelos:
+            self._pestana(m)
+
+        pun = ttk.LabelFrame(self, text="Puntuación", padding=8)
+        pun.pack(fill="x", padx=10)
+        auto = -1 / (k - 1)
+        self.acierto = tk.StringVar(value=self._num(sol.get("acierto", 1)))
+        err = sol.get("error", "auto")
+        self.error = tk.StringVar(value="auto" if err == "auto" else self._num(err))
+        self.maxima = tk.StringVar(value=self._num(sol.get("nota_maxima", 10)))
+        self.min0 = tk.BooleanVar(value=bool(sol.get("nota_minima_cero", True)))
+        ttk.Label(pun, text="Acierto:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(pun, textvariable=self.acierto, width=7).grid(row=0, column=1, padx=(4, 16))
+        ttk.Label(pun, text="Error:").grid(row=0, column=2, sticky="w")
+        ttk.Combobox(pun, textvariable=self.error, width=7,
+                     values=["auto", "0", self._num(round(auto, 4))]).grid(row=0, column=3, padx=(4, 16))
+        ttk.Label(pun, text="Nota máxima:").grid(row=0, column=4, sticky="w")
+        ttk.Entry(pun, textvariable=self.maxima, width=7).grid(row=0, column=5, padx=(4, 16))
+        ttk.Checkbutton(pun, text="La nota no baja de 0", variable=self.min0).grid(row=0, column=6, sticky="w")
+        ttk.Label(pun, foreground="#555",
+                  text=f"auto = −1/(opciones−1) = {self._num(round(auto, 3))} por fallo.  Nota = (aciertos·acierto"
+                       " + errores·error) / (preguntas no anuladas·acierto) · nota máxima").grid(
+            row=1, column=0, columnspan=7, sticky="w", pady=(6, 0))
+        for v in (self.acierto, self.error, self.maxima, self.min0):
+            v.trace_add("write", lambda *a: self._cambio())
+
+        bot = ttk.Frame(self, padding=10)
+        bot.pack(fill="x")
+        self.estado = tk.StringVar()
+        ttk.Label(bot, textvariable=self.estado).pack(side="left")
+        ttk.Button(bot, text="Cerrar", command=self._cerrar).pack(side="right")
+        ttk.Button(bot, text="Guardar como…", command=self._guardar_como).pack(side="right", padx=6)
+        ttk.Button(bot, text="Guardar", command=self._guardar).pack(side="right")
+        self.protocol("WM_DELETE_WINDOW", self._cerrar)
+        self.bind("<Escape>", lambda e: self._cerrar())
+        self.bind("<Control-s>", lambda e: self._guardar())
+        self.bind("<MouseWheel>", self._rueda)
+
+        for m, clave in sol.get("modelos", {}).items():
+            self.pestanas[m]["txt"].set(str(clave))       # rellena los botones
+        self.cargando = False
+        self._titulo()
+
+    @staticmethod
+    def _num(x):
+        try:
+            x = float(x)
+        except (TypeError, ValueError):
+            return str(x)
+        return (str(int(x)) if x == int(x) else f"{x:g}").replace(".", ",")
+
+    def _titulo(self):
+        nombre = os.path.basename(self.ruta) if self.ruta else "(nuevas, sin guardar)"
+        self.title(f"Soluciones: {nombre}" + (" *" if self.cambios else ""))
+
+    def _cambio(self):
+        if not self.cargando and not self.cambios:
+            self.cambios = True
+            self._titulo()
+
+    def _pestana(self, mod):
+        fr = ttk.Frame(self.nb, padding=6)
+        self.nb.add(fr, text=f"Modelo {mod}" if len(self.modelos) > 1 else "Clave (modelo único)")
+        arr = ttk.Frame(fr)
+        arr.pack(fill="x")
+        ttk.Label(arr, text="De corrido:").pack(side="left")
+        txt = tk.StringVar()
+        ttk.Entry(arr, textvariable=txt, font=("Consolas", 11)).pack(side="left", fill="x", expand=True, padx=4)
+        cuenta = ttk.Label(arr, width=18)
+        cuenta.pack(side="left")
+        ttk.Label(fr, foreground="#555", text="Una letra por pregunta, '-' = anulada, '?' = sin poner; "
+                  "los espacios se ignoran.").pack(anchor="w")
+
+        cont = ttk.Frame(fr)
+        cont.pack(fill="both", expand=True, pady=(6, 0))
+        cv = tk.Canvas(cont, highlightthickness=0)
+        vs = ttk.Scrollbar(cont, orient="vertical", command=cv.yview)
+        hs = ttk.Scrollbar(cont, orient="horizontal", command=cv.xview)
+        cv.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
+        hs.pack(side="bottom", fill="x")
+        vs.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        rej = tk.Frame(cv)
+        cv.create_window(0, 0, anchor="nw", window=rej)
+        rej.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+
+        k = len(self.letras)
+        vars_ = []
+        for q in range(1, self.n + 1):
+            c, f = divmod(q - 1, self.POR_COLUMNA)
+            col0 = c * (k + 2)
+            tk.Label(rej, text=f"{q}.", font=("Segoe UI", 9, "bold"), anchor="e", width=4).grid(
+                row=f, column=col0, padx=(18 if c else 0, 4))
+            v = tk.StringVar()
+            for j, letra in enumerate(self.letras + ["-"]):
+                tk.Radiobutton(rej, text="–" if letra == "-" else letra, value=letra, variable=v,
+                               tristatevalue="\x00", indicatoron=False, width=2, cursor="hand2",
+                               selectcolor="#c9c9c9" if letra == "-" else "#9fd89f").grid(
+                    row=f, column=col0 + 1 + j, padx=1, pady=1)
+            vars_.append(v)
+        d = {"vars": vars_, "txt": txt, "cuenta": cuenta, "canvas": cv, "sync": False}
+        for v in vars_:
+            v.trace_add("write", lambda *a, d=d: self._de_botones(d))
+        txt.trace_add("write", lambda *a, d=d: self._de_texto(d))
+        self.pestanas[mod] = d
+        self._contar(d)
+
+    def _de_botones(self, d):
+        if d["sync"]:
+            return
+        s = "".join(v.get() or "?" for v in d["vars"])
+        d["sync"] = True
+        d["txt"].set(" ".join(s[i:i + 5] for i in range(0, len(s), 5)))
+        d["sync"] = False
+        self._contar(d)
+        self._cambio()
+
+    def _de_texto(self, d):
+        if d["sync"]:
+            return
+        s = d["txt"].get().replace(" ", "").lower()
+        d["sync"] = True
+        for i, v in enumerate(d["vars"]):
+            ch = s[i] if i < len(s) else ""
+            v.set(ch if ch in self.letras or ch == "-" else "")
+        d["sync"] = False
+        self._contar(d)
+        self._cambio()
+
+    def _contar(self, d):
+        puestas = sum(1 for v in d["vars"] if v.get())
+        sobran = len(d["txt"].get().replace(" ", "")) - self.n
+        if sobran > 0:
+            d["cuenta"].configure(text=f"¡sobran {sobran}!", foreground="#c00000")
+        else:
+            d["cuenta"].configure(text=f"{puestas} de {self.n} puestas",
+                                  foreground="#107010" if puestas == self.n else "#b05a00")
+
+    def _rueda(self, e):
+        try:
+            mod = self.modelos[self.nb.index("current")]
+        except tk.TclError:
+            return
+        self.pestanas[mod]["canvas"].yview_scroll(-e.delta // 120, "units")
+
+    def _datos(self):
+        """-> (dict para el JSON, lista de huecos por modelo). Lanza ValueError si un número no vale."""
+        claves, huecos = {}, []
+        for m, d in self.pestanas.items():
+            s = "".join(v.get() or "?" for v in d["vars"])
+            claves[m] = " ".join(s[i:i + 5] for i in range(0, len(s), 5))
+            faltan = [str(i + 1) for i, c in enumerate(s) if c == "?"]
+            if faltan:
+                huecos.append(f"modelo {m}: " + ", ".join(faltan[:12]) + ("…" if len(faltan) > 12 else ""))
+
+        def num(var, nombre):
+            try:
+                x = float(var.get().strip().replace(",", "."))
+            except ValueError:
+                raise ValueError(f"«{nombre}» tiene que ser un número") from None
+            return int(x) if x == int(x) else x
+
+        err = self.error.get().strip().lower()
+        datos = {"modelos": claves, "acierto": num(self.acierto, "Acierto"),
+                 "error": "auto" if err in ("", "auto") else num(self.error, "Error"),
+                 "nota_maxima": num(self.maxima, "Nota máxima"), "nota_minima_cero": self.min0.get()}
+        if datos["acierto"] <= 0:
+            raise ValueError("«Acierto» tiene que ser mayor que 0")
+        return datos, huecos
+
+    def _guardar(self):
+        return self._escribir(self.ruta) if self.ruta else self._guardar_como()
+
+    def _guardar_como(self):
+        base = self.nombre_lay[:-len("_layout.json")] if self.nombre_lay.endswith("_layout.json") \
+            else os.path.splitext(self.nombre_lay)[0]
+        p = filedialog.asksaveasfilename(
+            parent=self, initialdir=os.path.dirname(self.ruta) if self.ruta else CARPETA,
+            initialfile=os.path.basename(self.ruta) if self.ruta else f"soluciones_{base}.json",
+            defaultextension=".json", filetypes=[("JSON", "*.json")], title="Guardar las soluciones como")
+        return self._escribir(p) if p else False
+
+    def _escribir(self, ruta):
+        try:
+            datos, huecos = self._datos()
+        except ValueError as ex:
+            messagebox.showerror("Revisa la puntuación", str(ex), parent=self)
+            return False
+        if huecos and not messagebox.askyesno(
+                "Faltan respuestas", "Hay preguntas sin respuesta correcta:\n\n" + "\n".join(huecos)
+                + "\n\nMarca – en las anuladas. ¿Guardar igualmente? (No se podrá corregir con este "
+                "fichero hasta completarlo.)", icon="warning", parent=self):
+            return False
+        if (os.path.normcase(os.path.abspath(ruta)).endswith("_layout.json")
+                or os.path.exists(ruta) and not self._es_solucion(ruta)):
+            messagebox.showerror("Fichero equivocado", f"{os.path.basename(ruta)} no es un fichero de "
+                                 "soluciones; elige otro nombre.", parent=self)
+            return False
+        try:
+            with open(ruta, "w", encoding="utf-8") as fh:
+                json.dump(datos, fh, ensure_ascii=False, indent=2)
+        except OSError as ex:
+            messagebox.showerror("No se pudo guardar", str(ex), parent=self)
+            return False
+        self.ruta, self.cambios = ruta, False
+        self._titulo()
+        self.estado.set(f"Guardado: {os.path.basename(ruta)}" + ("  (incompleto)" if huecos else ""))
+        self.al_guardar(ruta)
+        return True
+
+    @staticmethod
+    def _es_solucion(ruta):
+        try:
+            with open(ruta, encoding="utf-8") as fh:
+                return isinstance(json.load(fh).get("modelos"), dict)
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def _cerrar(self):
+        if self.cambios:
+            r = messagebox.askyesnocancel("Cambios sin guardar", "¿Guardar las soluciones antes de cerrar?",
+                                          parent=self)
+            if r is None or (r and not self._guardar()):
+                return
+        self.destroy()
 
 
 if __name__ == "__main__":
